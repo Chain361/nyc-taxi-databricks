@@ -141,7 +141,6 @@ def test_publish_writes_the_files_the_dashboard_reads(month):
     with open(f"{folder}/borough_hour.csv") as boroughs:
         assert boroughs.read().splitlines() == ["year_month,borough,hour_of_day,taxi_type,trips",
                                                 "2024-02,Newark Airport,10,yellow,2", "2024-02,Unknown,10,fhv,1"]
-    with open(f"{folder}/zone_month.csv") as zones, open(f"{folder}/hour_of_day.csv") as hours:
+    with open(f"{folder}/zone_month.csv") as zones:
         assert zones.read().splitlines() == ["year_month,pickup_location_id,taxi_type,trips,shared_trips",
                                              "2024-02,,fhv,1,1", "2024-02,1,yellow,2,0"]
-        assert hours.read().splitlines()[1:] == ["2024-02,10,fhv,1,1", "2024-02,10,yellow,2,0"]

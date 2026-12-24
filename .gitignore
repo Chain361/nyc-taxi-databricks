@@ -19,9 +19,7 @@ data/
 Thumbs.db
 .vscode/
 .idea/
-infra/packaged.yaml
 .databricks/
 
-# Committed evidence and samples
+# Committed samples
 !samples/**
-!docs/evidence/**

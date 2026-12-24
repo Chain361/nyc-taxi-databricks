@@ -24,11 +24,6 @@ QUERIES = {
     "zone_month.csv": """
         SELECT year_month, pickup_location_id, taxi_type, SUM(trips) AS trips, SUM(shared_trips) AS shared_trips
         FROM {schema}.fact_trips_hourly GROUP BY ALL ORDER BY 1, 2, 3""",
-    # Read only by the dashboard on main. Remove it once Streamlit Cloud runs the databricks branch.
-    "hour_of_day.csv": """
-        SELECT year_month, hour(pickup_hour) AS hour_of_day, taxi_type, SUM(trips) AS trips,
-               SUM(shared_trips) AS shared_trips
-        FROM {schema}.fact_trips_hourly GROUP BY ALL ORDER BY 1, 2, 3""",
 }
 
 

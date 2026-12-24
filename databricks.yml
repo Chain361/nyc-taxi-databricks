@@ -1,5 +1,5 @@
 # NYC taxi pipeline on Databricks. Prod is deployed only by GitHub Actions (.github/workflows/ci.yml) after a merge into
-# the databricks branch. Dev is deployed, tested and run with the CLI:
+# the main branch. Dev is deployed, tested and run with the CLI:
 #   databricks bundle deploy --profile <name>
 #   databricks bundle run unit_tests --profile <name>
 #   databricks bundle run taxi_pipeline --profile <name> --params months=2024-05
@@ -58,7 +58,7 @@ targets:
     # Leave workspace.root_path out: without it, production mode refuses a deploy by a personal account.
     mode: production
     git:
-      branch: databricks
+      branch: main
     variables:
       schema: nyc_taxi_prod
     resources:

@@ -16,7 +16,7 @@ import streamlit as st
 
 # Set the variable to read other files.
 DATA_URL = os.environ.get("DASHBOARD_DATA_URL",
-                          "https://raw.githubusercontent.com/Chain361/nyc-taxi-pipeline/dashboard-data")
+                          "https://raw.githubusercontent.com/Chain361/nyc-taxi-databricks/dashboard-data")
 REFRESH_SECONDS = 180  # cache age + rerun of an open page: new files show within about twice this
 ZONES_FILE = Path(__file__).resolve().parent.parent / "samples/taxi_zones.geojson"
 TYPES = {"yellow": "Yellow taxi", "green": "Green taxi", "hvfhv": "Uber, Lyft (hvfhv)", "fhv": "Other for-hire (fhv)"}

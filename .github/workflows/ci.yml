@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [databricks]
+    branches: [main]
   pull_request:
-    branches: [databricks]
+    branches: [main]
 
 permissions:
   contents: read
@@ -41,11 +41,11 @@ jobs:
       - run: pytest -v
 
   deploy:
-    # Every push to databricks that passes the tests. Pull requests never get here, so they never see the secrets.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/databricks'
+    # Every push to main that passes the tests. Pull requests never get here, so they never see the secrets.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [app, test]
     runs-on: ubuntu-24.04
-    environment: prod  # holds the secrets; only the databricks branch may use it
+    environment: prod  # holds the secrets; only the main branch may use it
     concurrency:
       group: deploy-prod
       cancel-in-progress: false
