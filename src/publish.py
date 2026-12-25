@@ -1,6 +1,6 @@
 """Last task of the job: write the dashboard's summary files from Gold, also when there was nothing to load.
 
-.github/workflows/dashboard.yml copies them to a public branch: only trip totals belong here.
+The public dashboard (app/streamlit_app.py) reads them: only trip totals belong here.
 """
 from __future__ import annotations
 

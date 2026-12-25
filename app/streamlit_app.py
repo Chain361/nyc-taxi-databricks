@@ -1,12 +1,13 @@
 """Dashboard over the summary files that the pipeline writes after every run (src/publish.py).
 
-Run `streamlit run app/streamlit_app.py`. No credentials: .github/workflows/dashboard.yml makes the files public.
+Run `streamlit run app/streamlit_app.py`. It reads the files from Databricks with a login that can only read files:
+DATABRICKS_HOST, DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET in Streamlit's secrets.
 samples/ holds only the zone shapes, which do not change.
 """
 from __future__ import annotations
 
+import base64
 import json
-import os
 import urllib.request
 from pathlib import Path
 
@@ -14,10 +15,9 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-# Set the variable to read other files.
-DATA_URL = os.environ.get("DASHBOARD_DATA_URL",
-                          "https://raw.githubusercontent.com/Chain361/nyc-taxi-databricks/dashboard-data")
+FOLDER = "/Volumes/workspace/nyc_taxi_prod/lake/dashboard"
 REFRESH_SECONDS = 180  # cache age + rerun of an open page: new files show within about twice this
+STALE_DAYS = 40  # the job runs monthly and updates the files even when there is nothing to load
 ZONES_FILE = Path(__file__).resolve().parent.parent / "samples/taxi_zones.geojson"
 TYPES = {"yellow": "Yellow taxi", "green": "Green taxi", "hvfhv": "Uber, Lyft (hvfhv)", "fhv": "Other for-hire (fhv)"}
 TYPE_COLORS = {"yellow": "#f2c200", "green": "#2e9e44", "fhv": "#7f7f7f", "hvfhv": "#3b6fd6"}
@@ -30,14 +30,28 @@ ZONE_ID_PROPERTY = "locationid"  # string property in NYC Open Data dataset 8meu
 MAP_CENTER = {"lat": 40.70, "lon": -73.97}
 
 
-def fetch(name: str):
-    return urllib.request.urlopen(f"{DATA_URL}/{name}", timeout=10)
+def sign_in() -> str:
+    """Token for reading files, valid for an hour."""
+    login = f"{st.secrets['DATABRICKS_CLIENT_ID']}:{st.secrets['DATABRICKS_CLIENT_SECRET']}"
+    request = urllib.request.Request(f"{st.secrets['DATABRICKS_HOST'].rstrip('/')}/oidc/v1/token",
+                                     data=b"grant_type=client_credentials&scope=files:read",
+                                     headers={"Authorization": f"Basic {base64.b64encode(login.encode()).decode()}"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)["access_token"]
+
+
+def fetch(name: str, token: str):
+    return urllib.request.urlopen(urllib.request.Request(
+        f"{st.secrets['DATABRICKS_HOST'].rstrip('/')}/api/2.0/fs/files{FOLDER}/{name}",
+        headers={"Authorization": f"Bearer {token}"}), timeout=10)
 
 
 @st.cache_data(ttl=REFRESH_SECONDS, show_spinner="Loading the latest data")
 def load_data() -> tuple[pd.DataFrame, pd.DataFrame, str]:
     """Trips per month, borough and hour; trips per month and zone; publish time. A failure is not cached."""
-    with fetch("borough_hour.csv") as hours, fetch("zone_month.csv") as zones, fetch("updated.json") as updated:
+    token = sign_in()
+    with (fetch("borough_hour.csv", token) as hours, fetch("zone_month.csv", token) as zones,
+          fetch("updated.json", token) as updated):
         return comparable(pd.read_csv(hours)), pd.read_csv(zones), json.load(updated)["updated_at"]
 
 
@@ -160,8 +174,8 @@ def show_table(hours: pd.DataFrame, month: str) -> None:
 def show_charts() -> None:
     try:
         hours, zone_trips, updated_at = load_data()
-    except (OSError, ValueError, KeyError) as e:  # unreachable, or not the files we expect
-        print(f"[DASHBOARD] {DATA_URL} not usable: {e!r}")
+    except (OSError, ValueError, KeyError) as e:  # unreachable, login missing or expired, or not the files we expect
+        print(f"[DASHBOARD] {FOLDER} not usable: {e!r}")
         st.error("The pipeline's data cannot be reached right now. This page retries every few minutes.")
         return
     months = sorted(hours["year_month"].unique())
@@ -170,6 +184,9 @@ def show_charts() -> None:
         return
     st.caption(f"Updated {pd.Timestamp(updated_at):%d %b %Y %H:%M} UTC. Latest month with all four types: "
                f"{months[-1]}. TLC publishes a month 4 to 6 weeks after it ends.")
+    if pd.Timestamp.now("UTC") - pd.Timestamp(updated_at) > pd.Timedelta(days=STALE_DAYS):
+        st.warning(f"The pipeline has not updated this data for more than {STALE_DAYS} days. "
+                   "The newest months may be missing.")
 
     show_trend(hours)
 

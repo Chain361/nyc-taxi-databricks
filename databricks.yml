@@ -64,7 +64,7 @@ targets:
     resources:
       schemas:
         taxi:
-          grants:  # the service account owns the schema; people read it
+          grants:  # the service account owns the schema; people and the dashboard's login read it
             - principal: account users
               privileges: [USE_SCHEMA, SELECT, READ_VOLUME]
 

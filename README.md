@@ -45,8 +45,7 @@ flowchart LR
     S --> G[Gold<br/>fact_trips_hourly]
     G --> P[Summary CSV files]
   end
-  P --> GH[GitHub Actions copies them<br/>to branch dashboard-data]
-  GH --> APP[Streamlit dashboard]
+  P --> APP[Streamlit dashboard]
 ```
 
 - **Loads only what is missing.** Each run looks for months and types that TLC has published but the pipeline has not finished loading.
@@ -54,7 +53,7 @@ flowchart LR
 - **Failures are visible.** A failed step is retried twice, and a run that fails sends an email.
 - **Totals are checked.** The trips in Gold must equal the rows written to Silver, or the run fails.
 - **Loads can be repeated.** Every version of a raw file is kept, and each load records its file, checksum and code version.
-- **The dashboard needs no credentials.** It reads small public files, so it works even when Databricks does not.
+- **The dashboard follows the pipeline.** It reads the summary files straight from Databricks and checks for new ones every 3 minutes. Its login can only read files. When Databricks is down, it shows a message instead of charts.
 
 ## Data Model
 
@@ -123,9 +122,19 @@ Add `taxi_types=green` to limit the types. A monthly schedule is included but pa
 
 ### Open the dashboard
 
+The dashboard signs in as a service principal whose OAuth secret has only the scope `files`, with access level Read. Put its details in `.streamlit/secrets.toml`, which Git ignores, or in the app's settings on Streamlit Community Cloud:
+
+```toml
+DATABRICKS_HOST = "https://<workspace URL>"
+DATABRICKS_CLIENT_ID = "<client ID>"
+DATABRICKS_CLIENT_SECRET = "<secret>"
+```
+
 ```bash
 streamlit run app/streamlit_app.py
 ```
+
+Set the secret's lifetime when you create it, and renew it before it expires. Databricks also deletes a secret that has not been used for 90 days.
 
 ## Project Structure
 
