@@ -107,7 +107,8 @@ def land(spark: SparkSession, table: str, path: str, year_month: str, taxi_type:
     facts = {"year_month": year_month, "source_rows": rows, "source_sha256": digest, "code_version": code_version,
              "landed_at": datetime.now(UTC)}
     (to_canonical(raw, taxi_type, path).withColumns({name: F.lit(value) for name, value in facts.items()})
-     .write.mode("append").option("mergeSchema", "true").saveAsTable(table))  # a column added later: null in old rows
+     # mergeSchema: a column added later becomes null in the old rows.
+     .write.format("delta").mode("append").option("mergeSchema", "true").saveAsTable(table))
     print(f"[LANDED] {year_month} {taxi_type}: {rows} rows")
 
 
