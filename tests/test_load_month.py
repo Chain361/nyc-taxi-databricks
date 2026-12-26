@@ -170,10 +170,11 @@ def test_compare_names_every_difference(spark, month):
 
     month.load(yellow=[FEB, FEB, JAN], fhv=[FEB], green=[FEB])
     rejects = ", ".join(f"coalesce(rejects['{rule}'], 0) AS {rule}" for rule in compare.REJECT_RULES)
-    spark.sql(f"""CREATE OR REPLACE TABLE {TEST_SCHEMA}.dq_month AS SELECT year_month, taxi_type, status,
+    spark.sql(f"""CREATE OR REPLACE TABLE {TEST_SCHEMA}.dq_month USING delta AS SELECT year_month, taxi_type, status,
                   CAST(NULL AS STRING) AS failed_rules, read_rows, written_rows AS good_rows, {rejects}
                   FROM {TEST_SCHEMA}.dq_reports""")
-    spark.sql(f"CREATE OR REPLACE TABLE {TEST_SCHEMA}.trips_hourly AS SELECT * FROM {TEST_SCHEMA}.fact_trips_hourly")
+    spark.sql(f"CREATE OR REPLACE TABLE {TEST_SCHEMA}.trips_hourly USING delta "
+              f"AS SELECT * FROM {TEST_SCHEMA}.fact_trips_hourly")
     assert problems() == {"yellow": None, "fhv": None, "green": None}
     spark.sql(f"UPDATE {TEST_SCHEMA}.trips_hourly SET trips = 3 WHERE taxi_type = 'yellow'")
     spark.sql(f"DELETE FROM {TEST_SCHEMA}.dq_month WHERE taxi_type = 'fhv'")
