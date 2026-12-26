@@ -1,4 +1,4 @@
-"""Declarative pipeline: trips_bronze (src/load_bronze.py) -> trips_checked -> dq_month -> Gold."""
+"""Declarative pipeline: trips_bronze (src/load_month.py) -> trips_checked -> dq_month -> Gold."""
 from pyspark import pipelines as dp
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F

@@ -62,3 +62,4 @@ jobs:
         run: ': "${DATABRICKS_HOST:?}" "${DATABRICKS_CLIENT_ID:?}" "${DATABRICKS_CLIENT_SECRET:?}" "${BUNDLE_VAR_alert_email:?}"'
       - run: databricks bundle validate --strict -t prod
       - run: databricks bundle deploy -t prod
+      - run: databricks bundle run trips -t prod --validate-only  # checks the pipeline without loading data

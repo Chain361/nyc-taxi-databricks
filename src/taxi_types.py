@@ -1,4 +1,4 @@
-"""Per-type source mappings and DQ rule applicability, expressed as data.
+"""Per-type source mappings, expressed as data.
 
 Pure Python (no Spark) so it can be unit-tested locally and shared by
 the planner, the load job and the tests.
@@ -14,7 +14,7 @@ TLC_BASE_URL = "https://d37ci6vzurychx.cloudfront.net/trip-data"
 # TLC publishes HVFHV files under the "fhvhv" prefix.
 TLC_FILE_PREFIX = {"yellow": "yellow", "green": "green", "fhv": "fhv", "hvfhv": "fhvhv"}
 
-# Canonical Silver columns (besides taxi_type, is_shared and lineage) and their Spark types.
+# Canonical trip columns (besides taxi_type, is_shared and lineage) and their Spark types.
 CANONICAL_COLUMNS = {
     "operator": "string",
     "pickup_datetime": "timestamp",
@@ -88,10 +88,10 @@ COLUMN_MAP: dict[str, dict[str, str]] = {
     },
 }
 
-# Mapped columns TLC only added in later years: reported when missing, but not a DQ failure.
+# Mapped columns TLC only added in later years: a file without them is still loaded.
 OPTIONAL_COLUMNS = ("congestion_surcharge", "airport_fee", "cbd_congestion_fee")
 
-# What TLC writes when it has no dropoff time: nearly every fhv row up to 2017-05. Becomes null in Silver.
+# What TLC writes when it has no dropoff time: nearly every fhv row up to 2017-05. Becomes null.
 DROPOFF_PLACEHOLDER = datetime(1989, 1, 1)
 
 # Shared/pooled trip definition: (source column, values meaning "shared"). Types not listed are never shared.
@@ -99,13 +99,6 @@ SHARED_FLAG = {
     "hvfhv": ("shared_match_flag", ("Y",)),
     "fhv": ("SR_Flag", ("1", "1.0")),
 }
-
-# Amount column checked by the negative_amount rule; types not listed have no fare (rule not applicable).
-# Not fare_amount: real Flex Fare trips (payment_type 0) can have a negative fare with a positive total.
-NEGATIVE_AMOUNT_COLUMN = {"yellow": "total_amount", "green": "total_amount", "hvfhv": "base_passenger_fare"}
-
-REJECT_RULES = ("out_of_month", "dropoff_before_pickup", "negative_amount", "negative_distance")
-FLAG_RULES = ("passenger_count_invalid", "pickup_location_null", "dropoff_missing", "shared")
 
 
 def resolve_columns(taxi_type: str, file_columns: list[str]) -> dict[str, str | None]:
@@ -117,22 +110,12 @@ def resolve_columns(taxi_type: str, file_columns: list[str]) -> dict[str, str | 
 
 
 def missing_columns(taxi_type: str, file_columns: list[str]) -> list[str]:
-    """Canonical columns mapped for this type but absent from the file; any not in OPTIONAL_COLUMNS fails DQ."""
+    """Canonical columns mapped for this type but absent from the file; any not in OPTIONAL_COLUMNS stops the load."""
     expected = dict(COLUMN_MAP[taxi_type])
     if taxi_type in SHARED_FLAG:
         expected["is_shared"] = SHARED_FLAG[taxi_type][0]
     present = {c.lower() for c in file_columns}
     return [canon for canon, source in expected.items() if source.lower() not in present]
-
-
-def rule_applies(rule: str, taxi_type: str) -> bool:
-    """Whether a DQ rule is meaningful for a type; non-applicable rules are reported as null."""
-    applicability = {
-        "negative_amount": taxi_type in NEGATIVE_AMOUNT_COLUMN,
-        "negative_distance": "trip_distance" in COLUMN_MAP[taxi_type],
-        "passenger_count_invalid": "passenger_count" in COLUMN_MAP[taxi_type],
-    }
-    return applicability.get(rule, True)
 
 
 def month_bounds(year_month: str) -> tuple[datetime, datetime]:

@@ -1,14 +1,5 @@
-"""Local checks (no Spark) for per-type mapping, missing columns, month bounds and DQ applicability."""
-from taxi_types import (
-    COLUMN_MAP,
-    FLAG_RULES,
-    REJECT_RULES,
-    TAXI_TYPES,
-    missing_columns,
-    month_bounds,
-    resolve_columns,
-    rule_applies,
-)
+"""Local checks (no Spark) for per-type mapping, missing columns and month bounds."""
+from taxi_types import COLUMN_MAP, TAXI_TYPES, missing_columns, month_bounds, resolve_columns
 
 
 def test_yellow_airport_fee_matches_either_case():
@@ -45,15 +36,3 @@ def test_missing_columns_lists_every_mapped_column_absent_from_the_file():
 
 def test_month_bounds_cross_the_year_end():
     assert month_bounds("2024-12")[1].isoformat() == "2025-01-01T00:00:00"
-
-
-def test_dq_rules_apply_only_where_columns_exist():
-    expected_not_applicable = {
-        "yellow": set(),
-        "green": set(),
-        "fhv": {"negative_amount", "negative_distance", "passenger_count_invalid"},
-        "hvfhv": {"passenger_count_invalid"},
-    }
-    for taxi_type, not_applicable in expected_not_applicable.items():
-        actual = {r for r in REJECT_RULES + FLAG_RULES if not rule_applies(r, taxi_type)}
-        assert actual == not_applicable, taxi_type
