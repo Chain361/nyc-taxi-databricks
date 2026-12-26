@@ -15,20 +15,28 @@ from lake import VOLUME, get_spark
 
 QUERIES = {
     "borough_hour.csv": """
-        SELECT year_month,
-               CASE z.borough WHEN 'EWR' THEN 'Newark Airport' WHEN 'N/A' THEN 'Outside NYC'
-                              ELSE COALESCE(z.borough, 'Unknown') END AS borough,
-               hour(pickup_hour) AS hour_of_day, taxi_type, SUM(trips) AS trips
-        FROM {schema}.fact_trips_hourly f LEFT JOIN {schema}.dim_zone z ON z.location_id = f.pickup_location_id
-        GROUP BY ALL ORDER BY 1, 2, 3, 4""",
+        SELECT year_month, borough, hour_of_day, taxi_type, trips
+        FROM {schema}.borough_hour ORDER BY 1, 2, 3, 4""",
     "zone_month.csv": """
-        SELECT year_month, pickup_location_id, taxi_type, SUM(trips) AS trips, SUM(shared_trips) AS shared_trips
-        FROM {schema}.fact_trips_hourly GROUP BY ALL ORDER BY 1, 2, 3""",
+        SELECT year_month, pickup_location_id, taxi_type, trips, shared_trips
+        FROM {schema}.zone_month ORDER BY 1, 2, 3""",
 }
+# Months that failed a rule, or where a Gold table does not hold exactly the good rows that dq_month counted.
+PROBLEMS = """
+    SELECT year_month, taxi_type, coalesce(MAX(failed_rules), 'Gold differs from dq_month') AS problem
+    FROM (SELECT year_month, taxi_type, failed_rules, good_rows, 0 AS boroughs, 0 AS zones FROM {schema}.dq_month
+          UNION ALL SELECT year_month, taxi_type, NULL, 0, trips, 0 FROM {schema}.borough_hour
+          UNION ALL SELECT year_month, taxi_type, NULL, 0, 0, trips FROM {schema}.zone_month)
+    GROUP BY year_month, taxi_type
+    HAVING MAX(failed_rules) IS NOT NULL OR SUM(good_rows) <> SUM(boroughs) OR SUM(good_rows) <> SUM(zones)
+    ORDER BY year_month, taxi_type"""
 
 
 def publish(spark: SparkSession, schema: str, folder: str) -> None:
-    # Every query first: if one fails, the files stay as they were.
+    # Every check and query first: if one fails, the files stay as they were.
+    problems = [" ".join(row) for row in spark.sql(PROBLEMS.format(schema=schema)).collect()]
+    if problems:
+        raise RuntimeError(f"not published, the dashboard keeps its old files: {'; '.join(problems)}")
     csvs = {name: spark.sql(query.format(schema=schema)).collect() for name, query in QUERIES.items()}
     os.makedirs(folder, exist_ok=True)
     for name, rows in csvs.items():

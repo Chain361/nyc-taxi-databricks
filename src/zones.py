@@ -5,7 +5,7 @@ import argparse
 import csv
 import urllib.request
 
-from lake import TABLES, get_spark
+from lake import get_spark
 
 URL = "https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv"
 HEADER = ["LocationID", "Borough", "Zone", "service_zone"]
@@ -25,8 +25,7 @@ def main() -> None:
     args = parser.parse_args()
     with urllib.request.urlopen(URL, timeout=60) as response:
         rows = parse(response.read())
-    columns = ", ".join(f"{c} {t}" for c, t in TABLES["dim_zone"].items())
-    zones = get_spark().createDataFrame(rows, columns)
+    zones = get_spark().createDataFrame(rows, "location_id int, borough string, zone string, service_zone string")
     zones.write.mode("overwrite").saveAsTable(f"{args.catalog}.{args.schema}.dim_zone")
     print(f"[ZONES] {len(rows)} zones")
 

@@ -1,4 +1,4 @@
-"""First task of the job: create the tables, then list the months and types that have a source file but are not loaded.
+"""First task of the job: list the months and types that have a source file but no PASS in dq_month.
 
 Job parameters, all optional:
   start_month=2024-01 end_month=2024-06  only what is missing in the range (default: the last 12 months)
@@ -51,7 +51,7 @@ def default_start(today: date) -> str:
 
 
 def plan(event: dict, loaded: set[tuple[str, str]]) -> list[dict]:
-    """`loaded` holds the (month, type) pairs that are in Gold."""
+    """`loaded` holds the (month, type) pairs that passed the quality check."""
     unknown = set(event) - {"months", "start_month", "end_month", "taxi_types"}
     if unknown or ("months" in event and len(event.keys() - {"taxi_types"}) > 1):
         raise ValueError(f"Use either months or start_month/end_month, plus taxi_types; got {sorted(event)}")
@@ -100,12 +100,14 @@ def main() -> None:
 
     from databricks.sdk.runtime import dbutils
 
-    from lake import create_tables, get_spark
+    from lake import get_spark
 
     spark, schema = get_spark(), f"{args['catalog']}.{args['schema']}"
-    create_tables(spark, schema)
-    done = spark.sql(f"SELECT year_month, taxi_type FROM {schema}.dq_reports WHERE status = 'PASS' AND in_gold")
-    work = plan(event, {(r["year_month"], r["taxi_type"]) for r in done.collect()})
+    loaded = set()
+    if spark.catalog.tableExists(f"{schema}.dq_month"):  # not before the first run
+        passed = spark.sql(f"SELECT year_month, taxi_type FROM {schema}.dq_month WHERE status = 'PASS'")
+        loaded = {tuple(r) for r in passed.collect()}
+    work = plan(event, loaded)
     dbutils.jobs.taskValues.set(key="months", value=[{**w, "taxi_types": ",".join(w["taxi_types"])} for w in work])
 
 

@@ -1,7 +1,7 @@
-"""Quality rules of the declarative pipeline, as SQL that is true for good data.
+"""Quality rules, as SQL that is true for good data.
 
 src/pipeline/trips.py uses each rule twice: as an expectation (Databricks counts the violations) and to write down which
-rules a row or a month breaks. The row rules mean the same as reject_conditions in bronze_to_silver.py; tests run both.
+rules a row or a month breaks.
 """
 from __future__ import annotations
 

@@ -1,24 +1,34 @@
-"""Load one month: TLC file -> volume -> trips_clean -> fact_trips_hourly.
+"""Load one month: TLC file -> volume -> trips_bronze. The pipeline in src/pipeline does the rest.
 
-A month and type counts as loaded only once its report has in_gold = true, which is the last thing written. A run that
-dies anywhere before that is loaded again by the next one.
+trips_bronze only ever grows. Every version of a file gets its own landed_at, and the pipeline keeps the newest one per
+month and type.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import urllib.request
+from datetime import UTC, datetime
 
 import pyarrow.parquet as pq
-from pyspark.sql import SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession
+from pyspark.sql import functions as F
 
-from bronze_to_silver import process_type
-from lake import VOLUME, get_spark, month_filter, replace_rows, save_report
-from silver_to_gold import check_against_reports, fact_trips_hourly
-from taxi_types import TAXI_TYPES, bronze_prefix, month_bounds, tlc_url
+from lake import VOLUME, get_spark
+from taxi_types import (
+    CANONICAL_COLUMNS,
+    DROPOFF_PLACEHOLDER,
+    OPTIONAL_COLUMNS,
+    SHARED_FLAG,
+    TAXI_TYPES,
+    bronze_prefix,
+    missing_columns,
+    month_bounds,
+    resolve_columns,
+    tlc_url,
+)
 
 
 def fetch(url: str, folder: str) -> str:
@@ -53,48 +63,72 @@ def sha256(path: str) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def build_gold(spark: SparkSession, schema: str, year_month: str, loaded: list[str]) -> None:
-    """Rebuild the month from Silver, check it against the reports, then mark the loaded types as done."""
-    month = month_filter(year_month)
-    silver = spark.table(f"{schema}.trips_clean").where(month)
-    replace_rows(fact_trips_hourly(silver, year_month), f"{schema}.fact_trips_hourly", month)
-    totals = spark.sql(f"""SELECT taxi_type, SUM(trips) AS trips FROM {schema}.fact_trips_hourly
-                           WHERE {month} GROUP BY taxi_type""")
-    reports = spark.table(f"{schema}.dq_reports").where(month).collect()
-    check_against_reports(year_month, {r["taxi_type"]: r["trips"] for r in totals.collect()},
-                          {r["taxi_type"]: r["written_rows"] for r in reports
-                           if r["taxi_type"] in loaded or r["in_gold"]})
-    types = ", ".join(f"'{t}'" for t in loaded)
-    spark.sql(f"UPDATE {schema}.dq_reports SET in_gold = true WHERE {month} AND taxi_type IN ({types})")
+def to_canonical(raw: DataFrame, taxi_type: str, source_file: str) -> DataFrame:
+    """Select/cast to the canonical columns; unmapped columns and placeholder dropoffs become null."""
+    print(f"[COLUMNS] {taxi_type} {source_file}: {raw.columns}")
+    resolved = resolve_columns(taxi_type, raw.columns)
+    columns = [
+        (F.col(src) if src else F.lit(None)).cast(spark_type).alias(canon)
+        for canon, spark_type in CANONICAL_COLUMNS.items()
+        for src in [resolved[canon]]
+    ]
+    return raw.select(
+        F.lit(taxi_type).alias("taxi_type"),
+        *columns,
+        shared_expr(taxi_type, raw.columns).alias("is_shared"),
+        F.lit(source_file).alias("source_file"),
+    ).withColumn("dropoff_datetime", F.when(F.col("dropoff_datetime") != F.lit(DROPOFF_PLACEHOLDER),
+                                            F.col("dropoff_datetime")))
+
+
+def shared_expr(taxi_type: str, file_columns: list[str]) -> Column:
+    by_lower = {c.lower(): c for c in file_columns}
+    column, values = SHARED_FLAG.get(taxi_type, (None, ()))
+    src = by_lower.get(column.lower()) if column else None
+    if src is None:
+        return F.lit(False)
+    return F.coalesce(F.upper(F.trim(F.col(src).cast("string"))).isin(*values), F.lit(False))
+
+
+def land(spark: SparkSession, table: str, path: str, year_month: str, taxi_type: str, code_version: str) -> None:
+    """Append the file to trips_bronze, unless its newest version there is this file, read by this code."""
+    digest = sha256(path)
+    if spark.catalog.tableExists(table):
+        newest = spark.sql(f"""SELECT source_sha256, code_version FROM {table}
+                               WHERE year_month = '{year_month}' AND taxi_type = '{taxi_type}'
+                               ORDER BY landed_at DESC LIMIT 1""").first()
+        if newest == (digest, code_version):
+            print(f"[SKIP] {year_month} {taxi_type}: already in {table}")
+            return
+    raw, rows = spark.read.parquet(path), pq.read_metadata(path).num_rows
+    missing = set(missing_columns(taxi_type, raw.columns)) - set(OPTIONAL_COLUMNS)
+    if missing or not rows:
+        raise ValueError(f"{path}: {rows} rows, missing columns {sorted(missing)}")
+    facts = {"year_month": year_month, "source_rows": rows, "source_sha256": digest, "code_version": code_version,
+             "landed_at": datetime.now(UTC)}
+    (to_canonical(raw, taxi_type, path).withColumns({name: F.lit(value) for name, value in facts.items()})
+     # mergeSchema: a column added later becomes null in the old rows.
+     .write.format("delta").mode("append").option("mergeSchema", "true").saveAsTable(table))
+    print(f"[LANDED] {year_month} {taxi_type}: {rows} rows")
 
 
 def load(spark: SparkSession, schema: str, files: str, year_month: str, taxi_types: list[str],
-         max_reject_rate: float, run_id: str, code_version: str) -> None:
-    loaded, failed = [], []
+         code_version: str) -> None:
+    failed = []
     for taxi_type in taxi_types:
-        path = fetch(tlc_url(taxi_type, year_month), f"{files}/{bronze_prefix(taxi_type, year_month)}".rstrip("/"))
-        clean, report = process_type(spark, path, taxi_type, year_month, pq.read_metadata(path).num_rows,
-                                     max_reject_rate, run_id)
-        report |= {"max_reject_rate": max_reject_rate, "source_file": path, "source_sha256": sha256(path),
-                   "code_version": code_version}
-        print(f"[DQ] {json.dumps(report, default=str)}")
-        # Before the Silver write: from here until build_gold finishes the type counts as not loaded.
-        save_report(spark, schema, {**report, "in_gold": False})
-        if report["status"] == "PASS":
-            replace_rows(clean, f"{schema}.trips_clean", month_filter(year_month, taxi_type))
-            loaded.append(taxi_type)
-        else:
+        try:
+            path = fetch(tlc_url(taxi_type, year_month), f"{files}/{bronze_prefix(taxi_type, year_month)}".rstrip("/"))
+            land(spark, f"{schema}.trips_bronze", path, year_month, taxi_type, code_version)
+        except Exception as e:  # one bad file must not stop the others; the task still fails below
+            print(f"[FAILED] {year_month} {taxi_type}: {e}")
             failed.append(taxi_type)
-    if loaded:
-        build_gold(spark, schema, year_month, loaded)
     if failed:
-        raise RuntimeError(f"DQ FAIL for {year_month}: {failed} not written; loaded: {loaded}")
-    print(f"[DONE] {year_month} {loaded}")
+        raise RuntimeError(f"not loaded for {year_month}: {failed}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    for name in ("catalog", "schema", "year-month", "taxi-types", "max-reject-rate", "run-id", "code-version"):
+    for name in ("catalog", "schema", "year-month", "taxi-types", "code-version"):
         parser.add_argument(f"--{name}", required=True)
     args = parser.parse_args()
     year_month = month_bounds(args.year_month)[0].strftime("%Y-%m")
@@ -102,7 +136,7 @@ def main() -> None:
     if not set(taxi_types) <= set(TAXI_TYPES):
         raise ValueError(f"taxi types must be among {TAXI_TYPES}; got {taxi_types}")
     load(get_spark(), f"{args.catalog}.{args.schema}", f"/Volumes/{args.catalog}/{args.schema}/{VOLUME}", year_month,
-         taxi_types, float(args.max_reject_rate), args.run_id, args.code_version)
+         taxi_types, args.code_version)
 
 
 if __name__ == "__main__":
