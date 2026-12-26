@@ -53,6 +53,44 @@ targets:
               spark_python_task:
                 python_file: ./tests/run_on_databricks.py
                 parameters: ["", ".", --ignore=test_load_month.py, --ignore=test_app.py]
+        pipeline_trial:  # the declarative pipeline that may replace load_months; not in prod
+          name: nyc-taxi-pipeline-trial
+          max_concurrent_runs: 1
+          parameters:
+            - {name: months, default: "2023-01,2023-02,2024-05"}
+            - {name: taxi_types, default: "yellow,green,fhv,hvfhv"}
+          environments:
+            - environment_key: default
+              spec:
+                environment_version: "5"
+          tasks:
+            - task_key: load_bronze
+              environment_key: default
+              max_retries: 0
+              disable_auto_optimization: true
+              spark_python_task:
+                python_file: ./src/load_bronze.py
+                parameters:
+                  - "--catalog=${var.catalog}"
+                  - "--schema=${resources.schemas.taxi.name}"
+                  - "--months={{job.parameters.months}}"
+                  - "--taxi-types={{job.parameters.taxi_types}}"
+                  - "--code-version=${var.code_version}"
+            - task_key: pipeline
+              depends_on: [{task_key: load_bronze}]
+              pipeline_task:
+                pipeline_id: ${resources.pipelines.trips.id}
+      pipelines:
+        trips:
+          name: nyc-taxi-trips
+          catalog: ${var.catalog}
+          schema: ${resources.schemas.taxi.name}
+          serverless: true
+          root_path: ./src
+          libraries:
+            - glob: {include: ./src/pipeline/**}
+          configuration:
+            spark.sql.session.timeZone: UTC  # as get_spark in src/lake.py
 
   prod:
     # Leave workspace.root_path out: without it, production mode refuses a deploy by a personal account.
