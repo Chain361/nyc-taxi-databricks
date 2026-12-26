@@ -120,6 +120,26 @@ databricks bundle run taxi_pipeline --profile <name> --params months=2024-05
 
 Add `taxi_types=green` to limit the types. In production the job also runs by itself on the 5th of each month at 06:00 UTC.
 
+### Fill the new pipeline
+
+A [declarative pipeline](src/pipeline/trips.py) is being built beside the tables above and will replace them. The dashboard does not use it yet.
+
+```mermaid
+flowchart LR
+  R[Raw files<br/>already loaded] --> B[trips_bronze<br/>every version]
+  B --> C[trips_checked<br/>bad rows marked]
+  C --> D[dq_month<br/>PASS or FAIL]
+  C --> H[trips_hourly<br/>months that passed]
+  D --> H
+  H --> G[borough_hour<br/>zone_month]
+```
+
+Each run of the job `nyc-taxi-new-pipeline` adds the oldest year that is still missing, downloads nothing, and fails unless the result equals the tables above:
+
+```bash
+databricks bundle run new_pipeline --profile <name>
+```
+
 ### Open the dashboard
 
 The dashboard signs in as a service principal whose OAuth secret has only the scope `files`, with access level Read. Put its details in `.streamlit/secrets.toml`, which Git ignores, or in the app's settings on Streamlit Community Cloud:

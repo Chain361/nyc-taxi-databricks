@@ -13,7 +13,9 @@ pytest.importorskip("pyspark")
 import pyarrow as pa  # noqa: E402
 import pyarrow.parquet as pq  # noqa: E402
 
+import compare  # noqa: E402
 import lake  # noqa: E402
+import load_bronze  # noqa: E402
 import load_month  # noqa: E402
 import publish  # noqa: E402
 from taxi_types import COLUMN_MAP  # noqa: E402
@@ -144,3 +146,36 @@ def test_publish_writes_the_files_the_dashboard_reads(month):
     with open(f"{folder}/zone_month.csv") as zones:
         assert zones.read().splitlines() == ["year_month,pickup_location_id,taxi_type,trips,shared_trips",
                                              "2024-02,,fhv,1,1", "2024-02,1,yellow,2,0"]
+
+
+def test_bronze_takes_every_loaded_file_once(spark, month):
+    def bronze():
+        return month.rows("SELECT taxi_type, COUNT(*), COUNT(DISTINCT landed_at) FROM trips_bronze GROUP BY taxi_type")
+
+    spark.sql(f"DROP TABLE IF EXISTS {TEST_SCHEMA}.trips_bronze")
+    month.load(yellow=[FEB, JAN], fhv=[FEB])
+    for _ in range(2):
+        load_bronze.fill(spark, TEST_SCHEMA, "", "commit")
+        assert bronze() == {("yellow", 2, 1), ("fhv", 1, 1)}  # rejected rows too
+    month.load(yellow=[FEB, FEB, FEB], fhv=[FEB, FEB])  # TLC revised both files, and one gets lost
+    os.remove(load_bronze.waiting(spark, TEST_SCHEMA)[0].source_file)
+    with pytest.raises(RuntimeError, match="2024-02 fhv"):
+        load_bronze.fill(spark, TEST_SCHEMA, "", "commit")
+    assert bronze() == {("yellow", 5, 2), ("fhv", 1, 1)}
+
+
+def test_compare_names_every_difference(spark, month):
+    def problems():
+        return {r.taxi_type: r.problem for r in compare.compare(spark, TEST_SCHEMA)}
+
+    month.load(yellow=[FEB, FEB, JAN], fhv=[FEB], green=[FEB])
+    rejects = ", ".join(f"coalesce(rejects['{rule}'], 0) AS {rule}" for rule in compare.REJECT_RULES)
+    spark.sql(f"""CREATE OR REPLACE TABLE {TEST_SCHEMA}.dq_month AS SELECT year_month, taxi_type, status,
+                  CAST(NULL AS STRING) AS failed_rules, read_rows, written_rows AS good_rows, {rejects}
+                  FROM {TEST_SCHEMA}.dq_reports""")
+    spark.sql(f"CREATE OR REPLACE TABLE {TEST_SCHEMA}.trips_hourly AS SELECT * FROM {TEST_SCHEMA}.fact_trips_hourly")
+    assert problems() == {"yellow": None, "fhv": None, "green": None}
+    spark.sql(f"UPDATE {TEST_SCHEMA}.trips_hourly SET trips = 3 WHERE taxi_type = 'yellow'")
+    spark.sql(f"DELETE FROM {TEST_SCHEMA}.dq_month WHERE taxi_type = 'fhv'")
+    spark.sql(f"UPDATE {TEST_SCHEMA}.dq_month SET out_of_month = 1 WHERE taxi_type = 'green'")
+    assert problems() == {"yellow": "1 hours and zones differ", "fhv": "missing", "green": "row counts differ"}
