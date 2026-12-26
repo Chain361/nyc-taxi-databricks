@@ -94,10 +94,9 @@ resources:
       performance_target: STANDARD  # monthly batch, no deadline
       email_notifications:
         on_failure: ["${var.alert_email}"]
-      schedule:  # loads what is missing from the last 12 months; development mode pauses it
+      schedule:  # loads what is missing from the last 12 months; development mode pauses it, but not if pause_status is set
         quartz_cron_expression: "0 0 6 5 * ?"  # the 5th of each month, 06:00
         timezone_id: UTC
-        pause_status: PAUSED  # until a backfill has shown what the daily quota allows
       parameters:  # see src/plan.py
         - {name: start_month, default: ""}
         - {name: end_month, default: ""}
