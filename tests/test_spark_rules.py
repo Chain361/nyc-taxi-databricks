@@ -5,9 +5,11 @@ import pytest
 
 pytest.importorskip("pyspark")
 
+from pyspark.sql import functions as F  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
 from bronze_to_silver import build_report, count_rules, flag_conditions, reject_conditions, to_canonical  # noqa: E402
+from rules import MONTH_RULES, ROW_RULES, broken  # noqa: E402
 from silver_to_gold import check_against_reports, fact_trips_hourly  # noqa: E402
 from taxi_types import COLUMN_MAP, missing_columns  # noqa: E402
 
@@ -20,6 +22,7 @@ SCHEMA = T.StructType([
     T.StructField("trip_distance", T.DoubleType()),
     T.StructField("fare_amount", T.DoubleType()),
     T.StructField("total_amount", T.DoubleType()),
+    T.StructField("base_passenger_fare", T.DoubleType()),
     T.StructField("is_shared", T.BooleanType()),
 ])
 FEB = datetime(2024, 2, 10, 10, 0)
@@ -28,7 +31,8 @@ FEB_15 = datetime(2024, 2, 10, 10, 15)
 
 def row(**overrides):
     base = {"taxi_type": "yellow", "pickup_datetime": FEB, "dropoff_datetime": FEB_15, "pickup_location_id": 5,
-            "passenger_count": 1, "trip_distance": 2.0, "fare_amount": 10.0, "total_amount": 12.0, "is_shared": False}
+            "passenger_count": 1, "trip_distance": 2.0, "fare_amount": 10.0, "total_amount": 12.0,
+            "base_passenger_fare": None, "is_shared": False}
     return {**base, **overrides}
 
 
@@ -36,6 +40,14 @@ def evaluate(spark, rows, conditions):
     """Each row -> {rule: bool} for the given rule columns."""
     df = spark.createDataFrame([tuple(r[f.name] for f in SCHEMA) for r in rows], SCHEMA)
     return [r.asDict() for r in df.select(*[c.alias(n) for n, c in conditions.items()]).collect()]
+
+
+def evaluate_both(spark, rows, year_month):
+    """Rules hit per row for a yellow month, by today's job; the pipeline's SQL rules must say the same."""
+    results = [hits(r) for r in evaluate(spark, rows, reject_conditions("yellow", year_month))]
+    reason = {"reason": F.expr(broken(ROW_RULES).replace("year_month", f"'{year_month}'"))}
+    assert [set((r["reason"] or "").split(", ")) - {""} for r in evaluate(spark, rows, reason)] == results
+    return results
 
 
 def hits(result):
@@ -61,9 +73,9 @@ def test_reject_rules_per_case(spark):
         "negative_distance": (row(trip_distance=-0.1), {"negative_distance"}),
         "null_distance": (row(trip_distance=None), set()),
     }
-    results = evaluate(spark, [r for r, _ in cases.values()], reject_conditions("yellow", "2024-02"))
+    results = evaluate_both(spark, [r for r, _ in cases.values()], "2024-02")
     for (name, (_, expected)), result in zip(cases.items(), results, strict=True):
-        assert hits(result) == expected, name
+        assert result == expected, name
 
 
 def test_november_clock_change_trips_are_kept(spark):
@@ -83,12 +95,21 @@ def test_november_clock_change_trips_are_kept(spark):
                                     dropoff_datetime=datetime(1989, 1, 1)), rejected),
         "null_dropoff": (row(pickup_datetime=datetime(2023, 11, 5, 1, 50), dropoff_datetime=None), set()),
     }
-    results = evaluate(spark, [r for r, _ in cases.values()], reject_conditions("yellow", "2023-11"))
+    results = evaluate_both(spark, [r for r, _ in cases.values()], "2023-11")
     for (name, (_, expected)), result in zip(cases.items(), results, strict=True):
-        assert hits(result) == expected, name
+        assert result == expected, name
     # Same clock times on the first Sunday of another month: rejected.
     march = row(pickup_datetime=datetime(2024, 3, 3, 1, 50), dropoff_datetime=datetime(2024, 3, 3, 1, 10))
-    assert hits(evaluate(spark, [march], reject_conditions("yellow", "2024-03"))[0]) == rejected
+    assert evaluate_both(spark, [march], "2024-03") == [rejected]
+
+
+def test_pipeline_month_rules(spark):
+    good = {"taxi_type": "yellow", "source_rows": 100, "read_rows": 100, "good_rows": 90, "empty_zones": 0}
+    cases = [(good, None), ({**good, "read_rows": 99}, "no_rows_lost"), ({**good, "good_rows": 89}, "few_rejects"),
+             ({**good, "good_rows": 0}, "few_rejects, not_empty"), ({**good, "empty_zones": 1}, "zones_present"),
+             ({**good, "empty_zones": 80, "taxi_type": "fhv"}, None)]
+    df = spark.createDataFrame([tuple(c.values()) for c, _ in cases], list(good))
+    assert [r[0] for r in df.select(F.expr(broken(MONTH_RULES))).collect()] == [expected for _, expected in cases]
 
 
 @pytest.mark.parametrize("read_rows, status", [(100, "PASS"), (99, "FAIL"), (101, "FAIL")])
