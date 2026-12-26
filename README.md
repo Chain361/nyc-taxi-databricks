@@ -13,7 +13,7 @@ The New York City Taxi and Limousine Commission (TLC) publishes trip records eve
 
 This pipeline loads those files into Delta tables on Databricks, checks their quality, and counts trips by hour, service type and pickup zone. A Streamlit dashboard shows the result.
 
-**Loaded so far:** January 2019 to June 2024, 1,476,439,298 valid trips.
+**Loaded so far:** January 2019 to October 2026 (`fhv` to September 2026), 2,210,824,089 valid trips.
 
 **Stack:** Databricks (Lakeflow Jobs, Delta Lake, Unity Catalog, serverless Spark), Declarative Automation Bundles, GitHub Actions, Streamlit
 
@@ -118,7 +118,7 @@ databricks bundle run taxi_pipeline --profile <name> --params months=2024-05
 | none                                   | Whatever is missing in the last 12 months      |
 | `months=2024-05`                       | That month again, even if it is already loaded |
 
-Add `taxi_types=green` to limit the types. A monthly schedule is included but paused.
+Add `taxi_types=green` to limit the types. In production the job also runs by itself on the 5th of each month at 06:00 UTC.
 
 ### Open the dashboard
 
